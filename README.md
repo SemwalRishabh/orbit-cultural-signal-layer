@@ -1,4 +1,4 @@
-# Orbit — Cultural Signal Layer
+# Orbit's Cultural Signal Layer
 
 **Author:** Rishabh Semwal
 **Submission date:** May 7, 2026
@@ -9,7 +9,7 @@
 
 ## What this is
 
-Orbit helps diaspora brands enter new markets by connecting them to cultural moments. This project is the infrastructure for the **Cultural Signal Layer** — a system that ingests raw community event data, scores each event for brand relevance, and surfaces actionable opportunity cards through a REST API.
+Orbit helps diaspora brands enter new markets by connecting them to cultural moments. This project is the infrastructure for the **Cultural Signal Layer**, a system that ingests raw community event data, scores each event for brand relevance, and surfaces actionable opportunity cards through a REST API.
 
 The system answers: *"What Tamil diaspora events are coming up in the US, which ones matter most for a streetwear brand, and what should they do next?"*
 
@@ -35,12 +35,12 @@ A sample output from the live API:
 
 The case study said: *"deep reasoning on fewer areas beats shallow coverage of everything."* I took that seriously.
 
-I am focusing on infrastructure i.e, to think in networks, failure modes, and cost first, then build the application layer around those decisions. So I made a deliberate choice: go very deep on networking, compute design, IaC structure, reliability, and cost, and be honest about where I went lighter (security depth, observability dashboards).
+I am focusing on infrastructure, i.e., thinking in networks, failure modes, and cost first, then building the application layer around those decisions. So I made a deliberate choice: go very deep on networking, compute design, IaC structure, reliability, and cost, and be honest about where I went lighter (on security depth and observability dashboards).
 
-I also chose to build a **working prototype** rather than just writing a deployment plan. My reasoning: a working system forces you to make real decisions. You can't hand-wave over IAM permissions or message formats when the Lambda is actually crashing at 2am.
+I also chose to build a **working prototype** rather than just writing a deployment plan. My reasoning: a working system forces you to make real decisions. You can't hand-wave over IAM permissions or message formats when the Lambda is actually crashing at 2 am.
 
 **The smallest useful version:**
-The minimum viable infrastructure for this system is: one S3 bucket, one Lambda function, and one DynamoDB table. You upload a JSON file of events, the Lambda scores them and writes cards to DynamoDB, and you query DynamoDB directly with the AWS CLI. No VPC, no SQS, no API Gateway. This would take about 2 hours to build and cost exactly $0. I did not build this version because the case study asked for infrastructure reasoning — and a single Lambda with no queue, no retry logic, and no network design does not demonstrate that. The version I built is the smallest infrastructure that shows how the system would actually run in production: with failure handling, reproducible deployment, and a real API.
+The minimum viable infrastructure for this system is: one S3 bucket, one Lambda function, and one DynamoDB table. You upload a JSON file of events, the Lambda scores them and writes cards to DynamoDB, and you query DynamoDB directly with the AWS CLI. No VPC, no SQS, no API Gateway. This would take about 2 hours to build and cost exactly $0. I did not build this version because the case study asked for infrastructure reasoning, and a single Lambda with no queue, no retry logic, and no network design does not demonstrate that. The version I built is the smallest infrastructure that shows how the system would actually run in production: with failure handling, reproducible deployment, and a real API.
 
 Every design decision below has a reason. I will explain each one.
 
@@ -104,12 +104,12 @@ The case study listed 8 infrastructure focus areas (5a through 5h). Here is exac
 This is the area I went deepest on because it is the foundation everything else sits on. A bad network decision is expensive to undo — it affects cost, security, and performance simultaneously.
 
 **VPC design:**
-I created a VPC with both public and private subnets. The public subnet exists for future use (ALB, API Gateway VPC Link) but nothing runs there today. All three Lambda functions run in private subnets. This is a deliberate security-first decision — compute that doesn't need to be publicly reachable should never be publicly reachable.
+I created a VPC with both public and private subnets. The public subnet exists for future use (ALB, API Gateway VPC Link), but nothing runs there today. All three Lambda functions run in private subnets. This is a deliberate security-first decision — compute that doesn't need to be publicly reachable should never be publicly reachable.
 
-In dev I used a single availability zone (us-east-1a). The reason: multi-AZ in dev adds cost with no reliability benefit — dev is not a production system and no customer traffic runs through it. In prod I used two AZs (us-east-1a + us-east-1b). Lambda automatically spreads invocations across them.
+In dev, I used a single availability zone (us-east-1a). The reason: multi-AZ in dev adds cost with no reliability benefit — dev is not a production system and no customer traffic runs through it. In prod, I used two AZs (us-east-1a + us-east-1b). Lambda automatically spreads invocations across them.
 
 **Why no NAT Gateway:**
-This was one of my most deliberate cost decisions. A NAT Gateway costs ~$32/month plus data transfer charges. At Orbit's early stage that is a meaningful fixed cost. The only reason you need a NAT Gateway is if your Lambdas need to call external internet endpoints. Our Lambdas only talk to S3 and DynamoDB — both AWS services. I used VPC Gateway Endpoints for both, which are free and route traffic directly over the AWS backbone without touching the internet. If we ever add external API calls (Eventbrite, Meetup), we add the NAT Gateway at that point. Not before.
+This was one of my most deliberate cost decisions. A NAT Gateway costs ~$32/month plus data transfer charges. At Orbit's early stage, that is a meaningful fixed cost. The only reason you need a NAT Gateway is if your Lambdas need to call external internet endpoints. Our Lambdas only talk to S3 and DynamoDB — both AWS services. I used VPC Gateway Endpoints for both, which are free and route traffic directly over the AWS backbone without touching the internet. If we ever add external API calls (Eventbrite, Meetup), we will add the NAT Gateway at that point. Not before.
 
 **Why Lambda over ECS or EC2:**
 The Cultural Signal Layer is event-driven, not continuously running. Events arrive irregularly — a batch upload might happen once a day. Lambda is purpose-built for this: it costs nothing when idle, scales instantly on demand, and requires zero infrastructure management (no patching, no AMI updates, no cluster sizing). ECS Fargate would cost ~$15–30/month even with zero traffic. EC2 would cost more and require manual scaling. Lambda is the correct choice at this stage and likely stays correct until sustained load is high enough to justify container overhead (roughly 100x current volume).
@@ -118,7 +118,7 @@ The Cultural Signal Layer is event-driven, not continuously running. Events arri
 Each stage of the pipeline (ingest, score, serve) has a different compute profile, different IAM permissions, and different failure characteristics. Keeping them separate means a scoring bug does not affect ingestion, a serve timeout does not block processing, and each function can be deployed, rolled back, and scaled independently. It also enforces least-privilege IAM — the ingest Lambda literally cannot touch DynamoDB because it has no permissions to do so.
 
 **Inter-service communication:**
-I used SQS between the S3 upload trigger and the ingest Lambda. This decouples the two stages. Without SQS, if the Lambda is at max concurrency when an upload arrives, the event is dropped. With SQS, events queue up and are processed when capacity is available. Between ingest and score I used another S3 event notification (processed/ prefix triggers the score Lambda). This gives me a natural data checkpoint — the processed S3 files are inspectable, replayable, and independently versioned.
+I used SQS between the S3 upload trigger and the ingest Lambda. This decouples the two stages. Without SQS, if the Lambda is at max concurrency when an upload arrives, the event is dropped. With SQS, events queue up and are processed when capacity is available. Between ingest and score, I used another S3 event notification (processed/ prefix triggers the score Lambda). This gives me a natural data checkpoint — the processed S3 files are inspectable, replayable, and independently versioned.
 
 ---
 
@@ -144,20 +144,20 @@ terraform/
 
 Why this structure? Each module has a single responsibility. The networking module knows nothing about Lambda. The compute module knows nothing about VPC internals — it just receives subnet IDs and security group IDs as inputs. This is the same way you would structure modules in a growing platform team: different engineers can own different modules, and changes to one do not cascade unexpectedly into others.
 
-The environments folder is the key to parameterization. Dev, staging, and prod all call the exact same modules. The only difference is the variable values passed in — AZ count, alarm toggles, log retention, PITR. Adding a new environment (say, a customer demo environment) is creating one new folder with one new `main.tf`. No module code changes required.
+The environments folder is the key to parameterization. Dev, staging, and prod all call the exact same modules. The only difference is the variable values passed in AZ count, alarm toggles, log retention, and PITR. Adding a new environment (say, a customer demo environment) creates one new folder with one new `main.tf`. No module code changes required.
 
 **State management:**
-Terraform state lives in S3 with DynamoDB locking, one backend per environment. State is never local. The reason: local state is a single point of failure and makes CI/CD impossible. If state lives on your laptop and your laptop dies, you have lost the map of what Terraform thinks exists in AWS. S3 + DynamoDB locking means any engineer or CI pipeline can run Terraform safely, and concurrent applies are prevented by the lock.
+Terraform state lives in S3 with DynamoDB locking, one backend per environment. State is never local. The reason: the local state is a single point of failure and makes CI/CD impossible. If the state lives on your laptop and your laptop dies, you have lost the map of what Terraform thinks exists in AWS. S3 + DynamoDB locking means any engineer or CI pipeline can run Terraform safely, and concurrent applies are prevented by the lock.
 
 ---
 
 ### 5c — Reliability and Resilience (deep focus)
 
-**The 2am failure scenario: what actually happens:**
+**The 2 am failure scenario: what actually happens:**
 
 The case study asked this explicitly. Here is the full sequence:
 
-1. A new event file lands in S3 at 2am
+1. A new event file lands in S3 at 2 am
 2. S3 fires a notification to SQS
 3. SQS triggers the ingest Lambda
 4. The Lambda crashes (network blip, bug, malformed data — doesn't matter)
@@ -172,7 +172,7 @@ The case study asked this explicitly. Here is the full sequence:
 The key insight here is the separation between the raw S3 data and the processing pipeline. Raw events in S3 are the source of truth. S3 versioning is enabled, so even if a file is overwritten, previous versions are recoverable. The processed files and DynamoDB cards are derived data — they can always be regenerated from raw. This means the only data I truly need to protect is the raw S3 bucket.
 
 **Idempotency:**
-The ingest Lambda generates a deduplication hash from `event_name + city + event_date`. If the same file is uploaded twice, the same hash is generated and DynamoDB's PutItem overwrites the existing record with identical data. The system produces the same result regardless of how many times it processes the same input. This matters because SQS delivers at-least-once — a message can be delivered more than once in edge cases.
+The ingest Lambda generates a deduplication hash from `event_name + city + event_date`. If the same file is uploaded twice, the same hash is generated, and DynamoDB's PutItem overwrites the existing record with identical data. The system produces the same result regardless of how many times it processes the same input. This matters because SQS delivers at least once — a message can be delivered more than once in edge cases.
 
 **What can be lost vs what must be recovered:**
 Processed files and DynamoDB cards can be lost — they are recomputable. Raw events cannot be lost — S3 versioning and (in prod) cross-region replication protect them.
@@ -186,19 +186,19 @@ The case study asked: *"What breaks first at 10x, and in what order would you ma
 Current baseline: ~100 events/day, under 10 API requests/minute.
 At 10x: ~1000 events/day, ~100 API requests/minute.
 
-**Nothing breaks at 10x.** This is not a boast, it is a consequence of the architecture choices. Lambda scales automatically with no configuration changes. SQS handles millions of messages per day natively. DynamoDB on-demand mode scales read/write capacity automatically. API Gateway handles thousands of requests per second.
+**Nothing breaks at 10x.** Lambda scales automatically with no configuration changes. SQS handles millions of messages per day natively. DynamoDB on-demand mode scales read/write capacity automatically. API Gateway handles thousands of requests per second.
 
 **What changes and in what order at 10x:**
 
-1. **DynamoDB table scan → query** — today the serve Lambda uses `Scan` when no filter is provided (acceptable at low volume, full table is small). At 10x, scans get expensive. Fix: add a GSI on `priority` and change the default query to fetch by priority rather than scanning everything. Cost: still pay-per-request, minimal increase.
+1. **DynamoDB table scan → query** — today the service Lambda uses `Scan` when no filter is provided (acceptable at low volume, full table is small). At 10x, scans get expensive. Fix: add a GSI on `priority` and change the default query to fetch by priority rather than scanning everything. Cost: still pay-per-request, minimal increase.
 
-2. **API Gateway response caching** — at higher request volume, many callers ask for the same data (all High priority events). Enable API Gateway caching with a 60-second TTL. The Lambda invocation rate drops significantly. Cost: ~$3.50/month for the smallest cache size.
+2. **API Gateway response caching** — at higher request volume, many callers ask for the same data (all High-Priority events). Enable API Gateway caching with a 60-second TTL. The Lambda invocation rate drops significantly. Cost: ~$3.50/month for the smallest cache size.
 
 3. **Lambda reserved concurrency** — set a reserved concurrency limit on the score Lambda to prevent a burst ingestion event from consuming all available Lambda concurrency across the account, which would starve the serve Lambda. This is a guardrail, not a bottleneck.
 
 4. **S3 Intelligent-Tiering** — at higher event volume, raw files accumulate. Intelligent-Tiering automatically moves infrequently accessed files to cheaper storage tiers. Cost: saves ~40% on storage for files older than 30 days.
 
-5. **Decouple score pipeline** — if scoring becomes compute-heavy (e.g. calling an external enrichment API), move it to its own SQS queue with independent scaling parameters and a separate DLQ.
+5. **Decouple score pipeline** — if scoring becomes compute-heavy (e.g., calling an external enrichment API), move it to its own SQS queue with independent scaling parameters and a separate DLQ.
 
 ECS, RDS, and ElastiCache do not enter the conversation until roughly 100x sustained load. Introducing them at 10x would be over-engineering.
 
@@ -210,10 +210,10 @@ ECS, RDS, and ElastiCache do not enter the conversation until roughly 100x susta
 - Structured JSON logging on all three Lambdas. Every log line has `level`, `stage`, `action`, `event_id`, and `error` fields. This makes logs queryable with CloudWatch Insights.
 - CloudWatch log groups with retention policies (7 days dev, 90 days prod)
 - CloudWatch alarms on DLQ depth and Lambda error rate (prod only)
-- X-Ray tracing enabled on all Lambdas and API Gateway stage
-- AWS Budgets alert at 25% and 100% of $20/month limit
+- X-Ray tracing enabled on all Lambdas and the API Gateway stage
+- AWS Budgets alert at 25% and 100% of the $20/month limit
 
-**What wakes someone up at 2am:**
+**What wakes someone up at 2 am:**
 - DLQ depth > 0 (a message failed all retries — data is at risk)
 - Lambda error rate > 1 in 5 minutes (sustained failure, not a blip)
 - Monthly spend > $20 (unexpected cost explosion)
@@ -237,7 +237,7 @@ I did not build CloudWatch dashboards or set up X-Ray service maps. These are ge
 - DynamoDB table has server-side encryption enabled.
 
 **What I did not implement (and why):**
-Secrets Manager is in the architecture but not provisioned, there are no third-party API keys in this version. Adding it without a real secret to store would be infrastructure theatre. The moment we add an Eventbrite API key, Secrets Manager gets provisioned and the Lambda IAM roles get `secretsmanager:GetSecretValue` added.
+Secrets Manager is in the architecture, but not provisioned. There are no third-party API keys in this version. Adding it without a real secret to store would be infrastructure theatre. The moment we add an Eventbrite API key, Secrets Manager gets provisioned, and the Lambda IAM roles get `secretsmanager:GetSecretValue` added.
 
 I did not implement KMS customer-managed keys for organizer PII. The design is documented (separate `contacts` DynamoDB table, KMS encryption, restricted IAM) but not built because the seed data does not contain real PII. Building KMS infrastructure for fake data adds cost and complexity with no security benefit.
 
@@ -265,7 +265,7 @@ The GitHub Actions pipeline in `.github/workflows/ci.yml` covers the full lifecy
 **Manual approval required for prod:**
 - GitHub environment protection rules require a reviewer to approve
 - `terraform apply` deploys to prod
-- Git release tag is created with timestamp
+- Git release tag is created with a timestamp
 
 **Rollback strategy:**
 Lambda versions are published on every deploy. Aliases point to the current version. A bad deploy is rolled back by updating the alias to the previous version — this takes about 30 seconds and requires no Terraform changes. Terraform state is not rolled back — infrastructure changes are fixed forward, not reversed.
@@ -280,7 +280,7 @@ The Lambdas use the AWS-managed Python 3.12 runtime — no Docker image needed. 
 
 ### 5h — Cost Architecture (deep focus)
 
-Orbit is early-stage. The right infrastructure decision at this stage is not the most scalable one — it is the one that costs the least while keeping the path to scale open.
+Orbit is an early-stage company. The right infrastructure decision at this stage is not the most scalable one — it is the one that costs the least while keeping the path to scale open.
 
 | Service | Free tier limit | What we use | Monthly cost |
 |---------|----------------|-------------|--------------|
@@ -297,7 +297,7 @@ Orbit is early-stage. The right infrastructure decision at this stage is not the
 
 The biggest cost I actively avoided: **NAT Gateway at $32/month**. This was the single most impactful cost decision in the architecture. By routing all Lambda traffic through VPC Gateway Endpoints instead, the monthly cost stays at zero.
 
-The second biggest cost avoided: **RDS over DynamoDB**. RDS starts at ~$15–25/month even for the smallest instance, even when idle. DynamoDB on-demand is $0 until you're writing and reading significant volume.
+The second biggest cost avoided: **RDS over DynamoDB**. RDS starts at ~$15–25/month, even for the smallest instance, even when idle. DynamoDB on-demand is $0 until you're writing and reading significant volume.
 
 **When costs increase:**
 The free tier ends when traffic grows. At 10x volume, expect ~$5–15/month. At Series A scale (sustained production traffic with real users), expect ~$20–50/month before optimisation. The scaling path does not require architectural changes — the same services handle more volume, they just cost more.
@@ -310,15 +310,15 @@ The case study listed suggested scope areas. Here is what I built vs what I skip
 
 | Scope area | What I did |
 |------------|------------|
-| **Signal input** | 15 seed events in `seed_data/events.json` — Tamil Sangam gatherings, Pongal festivals, film nights, student association events, creator pop-ups, cultural parades across 12 US cities |
+| **Signal input** | There are 15 seed events in `seed_data/events.json` — Tamil Sangam gatherings, Pongal festivals, film nights, student association events, creator pop-ups, cultural parades across 12 US cities |
 | **Processing** | Full normalize → deduplicate → enrich pipeline in the ingest Lambda. Deduplication by SHA256 hash of event_name + city + date. |
 | **Output** | REST API returning opportunity cards in the exact format specified in the case study. Filterable by community, city, and priority. |
 | **Persistence** | DynamoDB for opportunity cards (read-optimized, serverless). S3 for raw and processed event files (durable, replayable). Justified above. |
 | **Networking** | Full VPC with public/private subnets, security groups, VPC endpoints. Single AZ in dev, multi-AZ in prod. |
-| **IaC** | Working Terraform across 5 modules and 3 environments. Remote state. Every resource tagged. |
-| **Reliability** | SQS + DLQ + retry logic. Idempotent ingest. S3 versioning. DynamoDB PITR in prod. 2am failure scenario fully documented. |
+| **IaC** | Working Terraform across 5 modules and 3 environments. Remote state. Every resource is tagged. |
+| **Reliability** | SQS + DLQ + retry logic. Idempotent ingest. S3 versioning. DynamoDB PITR in prod. 2 am failure scenario fully documented. |
 | **Observability** | Structured JSON logging. CloudWatch alarms. X-Ray tracing. Cost budget alerts. |
-| **Security** | Least-privilege IAM per Lambda. Private subnets. Encrypted storage. Public access blocked on all S3 buckets. |
+| **Security** | Least-privilege IAM per Lambda. Private subnets. Encrypted storage. Public access is blocked on all S3 buckets. |
 | **CI/CD** | Full GitHub Actions pipeline — test, scan, plan, apply, drift detection. |
 | **Scale reasoning** | 10x question answered explicitly with specific ordered changes and cost implications. |
 
@@ -329,9 +329,9 @@ The case study listed suggested scope areas. Here is what I built vs what I skip
 The scoring algorithm is rule-based, not ML. This was a deliberate choice.
 
 At this data volume (tens to hundreds of events), a rule-based model is:
-- **Transparent** — you can read the code and understand exactly why an event scored High
-- **Debuggable** — when a brand asks "why is this event Medium not High", you can show them the breakdown
-- **Fast to iterate** — changing a weight is a one-line code change, not a model retrain
+- **Transparent** — You can read the code and understand exactly why an event scored High
+- **Debuggable** — When a brand asks, "Why is this event Medium and not High?", you can show them the breakdown
+- **Fast to iterate** — Changing a weight is a one-line code change, not a model retrain
 
 The scoring factors and weights:
 
@@ -452,9 +452,9 @@ DynamoDB single-digit millisecond reads are fast enough for this use case. Addin
 
 1. **EventBridge scheduled ingestion** — a Lambda triggered on a cron schedule that polls the Meetup or Eventbrite API and drops new events into the raw S3 bucket automatically. This makes the system live rather than batch-upload.
 
-2. **Brand profile table** — a DynamoDB table storing the brand's preferences: which communities matter, which cities they are targeting, what event types align with their product. The score Lambda reads this profile and personalises scoring per brand. Today scoring is hardcoded for a Tamil streetwear brand — it should be configurable.
+2. **Brand profile table** — a DynamoDB table storing the brand's preferences: which communities matter, which cities they are targeting, and what event types align with their product. The score Lambda reads this profile and personalises scoring per brand. Today, scoring is hardcoded for a Tamil streetwear brand — it should be configurable.
 
-3. **Slack / email delivery** — when a High priority card is written to DynamoDB, trigger an SNS notification → Lambda → Slack webhook. The brand gets a message in their Slack channel without having to poll the API.
+3. **Slack/email delivery** — when a High-Priority card is written to DynamoDB, trigger an SNS notification → Lambda → Slack webhook. The brand gets a message in their Slack channel without having to poll the API.
 
 4. **Integration test** — an end-to-end test that uploads a known seed event, waits up to 60 seconds, and asserts the opportunity card appears in the API response with the correct priority. This closes the loop on the full pipeline.
 
@@ -465,10 +465,10 @@ DynamoDB single-digit millisecond reads are fast enough for this use case. Addin
 ## Assumptions I made
 
 - **Traffic volume:** ~100 events ingested per day, under 10 API calls per minute at launch. These assumptions drive every compute and database sizing decision.
-- **Users:** Internal Orbit team, not end customers. This justifies API key auth over OAuth, and relaxed latency requirements.
+- **Users:** Internal Orbit team, not end customers. This justifies API key auth over OAuth and relaxed latency requirements.
 - **Data freshness:** Events do not need to be real-time. A batch upload once or twice a day is sufficient for a brand planning weeks ahead.
 - **Brand specificity:** I hardcoded the scoring weights for a Tamil streetwear brand entering the US market. A multi-brand system would parameterize these weights per brand profile.
-- **No PII in seed data:** The seed data contains organizer names and source URLs but no personal contact details (phone, email). The PII handling design (separate table, KMS encryption) is documented but not provisioned.
+- **No PII in seed data:** The seed data contains organizer names and source URLs, but no personal contact details (phone, email). The PII handling design (separate table, KMS encryption) is documented but not provisioned.
 
 ---
 

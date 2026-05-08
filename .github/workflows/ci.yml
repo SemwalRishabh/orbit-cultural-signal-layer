@@ -1,0 +1,198 @@
+name: CI/CD — Cultural Signal Layer
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  AWS_REGION: us-east-1
+  PYTHON_VERSION: "3.12"
+  TF_VERSION: "1.6.6"
+
+jobs:
+  # ── 1. TEST & LINT ──────────────────────────────────────────────────────────
+  test:
+    name: Test & security scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          pip install pytest boto3 moto pip-audit
+          pip install -r src/lambdas/ingest/requirements.txt 2>/dev/null || true
+          pip install -r src/lambdas/score/requirements.txt  2>/dev/null || true
+          pip install -r src/lambdas/serve/requirements.txt  2>/dev/null || true
+
+      - name: Run unit tests
+        run: pytest tests/ -v --tb=short
+
+      - name: Dependency vulnerability scan
+        run: pip-audit --requirement src/lambdas/ingest/requirements.txt 2>/dev/null || true
+
+  # ── 2. TERRAFORM VALIDATE ───────────────────────────────────────────────────
+  tf-validate:
+    name: Terraform validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform fmt check
+        run: terraform fmt -check -recursive terraform/
+
+      - name: Terraform validate (dev)
+        run: |
+          cd terraform/environments/dev
+          terraform init -backend=false
+          terraform validate
+
+  # ── 3. TERRAFORM PLAN (dev) — on PRs ───────────────────────────────────────
+  tf-plan-dev:
+    name: Terraform plan — dev
+    runs-on: ubuntu-latest
+    needs: [test, tf-validate]
+    if: github.event_name == 'pull_request'
+    environment: dev
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID_DEV }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY_DEV }}
+          aws-region:            ${{ env.AWS_REGION }}
+
+      - name: Terraform plan
+        id: plan
+        run: |
+          cd terraform/environments/dev
+          terraform init
+          terraform plan -no-color -var="alert_email=${{ secrets.ALERT_EMAIL }}" \
+            | tee plan.txt
+
+      - name: Post plan to PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const plan = fs.readFileSync('terraform/environments/dev/plan.txt', 'utf8');
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: `## Terraform plan — dev\n\`\`\`\n${plan.slice(0, 60000)}\n\`\`\``
+            });
+
+  # ── 4. DEPLOY TO DEV (on merge to main) ─────────────────────────────────────
+  deploy-dev:
+    name: Deploy — dev
+    runs-on: ubuntu-latest
+    needs: [test, tf-validate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID_DEV }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY_DEV }}
+          aws-region:            ${{ env.AWS_REGION }}
+
+      - name: Terraform apply — dev
+        run: |
+          cd terraform/environments/dev
+          terraform init
+          terraform apply -auto-approve -var="alert_email=${{ secrets.ALERT_EMAIL }}"
+
+  # ── 5. DEPLOY TO PROD (manual approval required) ────────────────────────────
+  deploy-prod:
+    name: Deploy — prod
+    runs-on: ubuntu-latest
+    needs: [deploy-dev]
+    environment: prod    # GitHub environment with required reviewer protection
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID_PROD }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY_PROD }}
+          aws-region:            ${{ env.AWS_REGION }}
+
+      - name: Terraform apply — prod
+        run: |
+          cd terraform/environments/prod
+          terraform init
+          terraform apply -auto-approve -var="alert_email=${{ secrets.ALERT_EMAIL }}"
+
+      - name: Create release tag
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git tag "prod-$(date +'%Y%m%d-%H%M')"
+          git push --tags
+
+  # ── 6. DRIFT DETECTION (nightly) ────────────────────────────────────────────
+  drift-detect:
+    name: Drift detection — prod
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID_PROD }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY_PROD }}
+          aws-region:            ${{ env.AWS_REGION }}
+
+      - name: Terraform plan (drift check)
+        run: |
+          cd terraform/environments/prod
+          terraform init
+          terraform plan -detailed-exitcode -var="alert_email=${{ secrets.ALERT_EMAIL }}" \
+            && echo "NO_DRIFT=true" >> $GITHUB_ENV \
+            || echo "DRIFT_DETECTED=true" >> $GITHUB_ENV
+
+      - name: Alert on drift
+        if: env.DRIFT_DETECTED == 'true'
+        run: |
+          echo "::warning::Terraform drift detected in prod. Manual changes may have been made."
+          # In production: post to Slack via webhook secret
+
+on:
+  schedule:
+    - cron: "0 6 * * *"   # 6am UTC daily drift check

@@ -355,7 +355,7 @@ The lead time factor is the most important operationally — a perfect community
 # Install dependencies into a virtual environment
 python3 -m venv .venv
 source .venv/bin/activate
-pip install boto3 "moto[s3,sqs,dynamodb]"
+pip install -r requirements.txt
 
 # Run the full pipeline against mocked AWS services
 python local_run.py
